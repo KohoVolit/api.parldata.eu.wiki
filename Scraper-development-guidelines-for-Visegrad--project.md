@@ -150,21 +150,22 @@ For Python
 * conversion of HTML entities to Unicode characters: in Python 3.3 there is an undocumented method `html.parser.HTMLParser.unescape(string), Python 3.4 adds  html.unescape(string)`
 * regular expressions: `module re`
 * conversion between document formats with capturing the output into a variable:
-
+```
      import subprocess
      output = subprocess.check_output(['unoconv', '-f', 'html', '--stdout', 'document.rtf'])
-
+```
 * time zones: the vpapi client module, example of converting local time to UTC expected by API:
-
+```
      import vpapi
      vpapi.timezone('Europe/Bratislava')
      utc_t = vpapi.local_to_utc('12:34:56')
      utc_dt = vpapi.local_to_utc('2014-07-31T12:34:56')
-
+```
 * time zones: or pytz module, example of converting local datetime to UTC expected by API:
-  ```import pytz
-     tz = pytz.timezone('Europe/Bratislava')
-     local_dt = '31.7.2014 12:34:56'
-     dt = datetime.strptime(local_dt, '%d.%m.%Y %H:%M:%S')
-     utc_dt = tz.localize(dt).strftime('%Y-%m-%dT%H:%M:%S')> 
-  ```
+```
+import pytz
+tz = pytz.timezone('Europe/Bratislava')
+local_dt = '31.7.2014 12:34:56'
+dt = datetime.strptime(local_dt, '%d.%m.%Y %H:%M:%S')
+utc_dt = tz.localize(dt).strftime('%Y-%m-%dT%H:%M:%S')> 
+```
