@@ -1,1 +1,170 @@
-Find it [here](https://docs.google.com/document/d/1vWwa6fNoMlAXmWQSLcBTizDAeFvC19gg2uIluzwZ724/edit#)
+First of all, get familiar with [Popolo specification](http://popoloproject.com/) for government data, with [Visegrad+ parliament API](https://github.com/KohoVolit/api.parldata.eu) and [how to update data through the API](https://github.com/KohoVolit/api.parldata.eu/blob/master/USAGE.rst).
+
+Data scrapers may be implemented in any programming language or platform using the RESTful API above as an interface to manipulate the data. There is no requirement to use a particular technology just a handful of guidelines how to transform the data from source to the database.
+
+There is a separate database using Popolo schema for each parliament (or parliament chamber). As a result one buggy scraper doesn’t mess all the data and author of the scraper is responsible for data quality of the particular parliament. Please, follow the guidelines below to have consistent data across parliaments that allow interoperability of applications.
+
+See [Slovak scraper](https://github.com/KohoVolit/scraper-sk_nrsr) for a reference of a scraper implementation following these guidelines. (TODO: list other scrapers)
+
+## Separate parser from scraper
+
+When scraping data from parliament websites it’s useful to separate the process into two steps: parsing of the source documents and mapping of the source data to Popolo data model. Let parser be the script for the former and scraper the script for the latter. Scraper is executed regularly (nightly) to update the database. The scraper calls parser functions, transforms the extracted data to Popolo model and stores them into the database using the API.
+Note, that the scraper here performs a more complex task than just storing all the data extracted from source into the database. It updates existing data in the database to reflect the current information on the source website. Thus, the scraper must create only those entities from source web that are not in the database yet and update the already existing ones to reflect the current state. History of changes is [saved by API automatically](https://github.com/KohoVolit/visegrad-parliament-api/blob/master/USAGE.rst#automatic-tracking-of-changes).
+Try to isolate parsing functions from the data mapping code as much as possible. The parser just extracts data from the source, preserves their structure and returns the data in a JSON document. This allows to reuse the parser for other projects that may use a different data model.
+
+## Special characters
+All HTML entities should be transformed to respective Unicode characters, non-breakable spaces converted to normal spaces. Exception from this rule are fields with multi-paragraph texts – original HTML formatting should be preserved there.
+
+## Datetime values
+API assumes all datetime values to be in UTC time and expects them in ISO 8601 format without time zone. Example: 2014-07-31T10:00:00 is a correct value for summer noon at Central Europe where daylight saving time is used. Helper functions timezone, local_to_utc and utc_to_local from the API client module can be used in Python to convert between local time and UTC time on the client side.
+
+## Local language vs. English
+Values of names, labels, notes and descriptions should be stored in local language. Code lists (e.g. classifications, roles, types) must be in English to allow interoperability across different countries. Identifiers should use only ASCII characters (otherwise it led to problems within clients with too long links).
+
+## Code list values
+
+Code list values are validated against a predefined set of allowed values. If you need a value that is not present in a code list contact the project admin to extend the list. Currently allowed values:
+
+**class** | **property** | **allowed values**
+--- | --- | ---
+Person | gender | male, female, other
+Contact Detail | type | person, address, email, url, tel, fax
+Organization | classification | chamber, committee, delegation, friendship group, parliamentary group*, party*
+Motion, Vote Event | result | pass, fail
+Vote, Count | option | yes, no, abstain, absent, not voting, paired
+Speech | type | speech, question, answer, scene, narrative, summary, other
+Event | type | session, sitting, sitting part, other
+Log | status | running, finished, failed
+
+* [Parliamentary group](http://en.wikipedia.org/wiki/Parliamentary_group) is a group of MPs in parliament of usually one party or a coalition. [Party](https://en.wikipedia.org/wiki/Political_party) is a political organization independent of the parliament. Parliamentary group – unlike a party – is a part of the parliament and has parent_id property set to id of the chamber for the respective election term. Anyone can be a member of a party while only MPs can be members of a parliamentary group.
+
+## Identifiers
+A unique id is assigned automatically by API to each entity on creation and returned in the response. If you want to control id field, you can send its value together with other fields when creating entity instead of letting it to be autogenerated. Responsibility for id uniqueness is yours then. Remember that identifiers should use only ASCII characters (otherwise it led to problems within clients with too long links).
+
+Some entities have also _identifier_ property (Area, Motion and VoteEvent classes) or _identifiers_ property (Person and Organization classes). Property _identifiers_ holds an array of pairs (identifier, the scheme it is issued in). Those properties should hold a permanent identifier of the entity (e.g. ISBN for books, national identification number for people or tax identification number for companies) not internal id-s from source web implementation that may change with different implementation.
+
+Anyway, in classes allowing multiple identifiers you can store id-s from the source web together with the website domain among other identifiers. Example for a person:
+
+    {
+    "name": "Martin Fedor",
+    "identifiers": [{"identifier": "653", "scheme": "nrsr.sk"}]
+    }
+
+In classes with single identifier property unaccompanied by a scheme (Motion, VoteEvent) use permanent values that are independent of the source web implementation, e.g. a serial number within a session. The internal id used by source web can be extracted from the sources.url property if needed.
+
+Identifiers needn't to be globally unique within all entities of a class. They may contain a serial number within a session or an organization type (committee, parliamentary group). Example for a committee:
+
+    {
+    "name": "Committee on Health Care",
+    "classification": "committee",
+    "identifiers": [{"identifier": "4", "scheme": "nrsr.sk"}]
+    }
+
+Querying by sources.url may be more convenient than by identifier to check if an entity just about to be scraped already exists in the database. If multiple entities exist on one source URL you can store URLs extended by identifier as a [fragment identifier](http://en.wikipedia.org/wiki/Fragment_identifier) to make them unique for each entity. The URL will be correctly pointing to the original source even when the source web does not respect the added fragment identifier. Example for a motion:
+
+    {
+    "text": "Renaming of the committee",
+    "identifier": "12-c",
+    "sources": [{"url": "http://example.com/session/42/motions.html#12-c"}]
+    }
+
+## Chamber as a root group
+
+Create an entity of class Organization for parliament chamber at each parliamentary term of office and make all MPs members of that group. Set its classification property to "chamber" and insert an appropriate value into the identifiers field. Example for 6-th term of office of Slovak National council:
+
+    {
+    "name": "Národná rada 2012-2016",
+    "classification": "chamber",
+    "identifiers": [{"identifier": "6", "scheme": "nrsr.sk"}],
+    "founding_date": "2012-03-11"
+    }
+
+Set parent_id property of all groups represented by Organization instances (ie. committees, parliamentary groups, delegations, etc.) to id of the chamber in the respective term of office.
+
+## Test parser before scraping
+
+A comprehensive set of unit tests must be executed to ensure that parsing works well before each run of the scraper. If any of the tests fails the scraping process must be canceled before any data are modified. This is to avoid messing of the database in the case that structure of the source website has changed.
+
+## Data consistency in case of error
+
+Keep in mind consistency of the data in case of abnormal scraper termination (e.g. an exception caused by bug or network error).
+
+For example when scraping votes, three different kinds of entities need to be created for each vote event – Motion, VoteEvent and a number of Votes. If an error occurs, only some of them might be created for a particular vote event being scraped. When scraper is running next time and testing whether this vote event is already scraped, it may be confused and either skip the vote event that is scraped only partially or create a duplicate entities for it. To prevent this situation you can enclose creation of all entities corresponding to one vote event into a try-except block and delete created entities in case that an exception is thrown. This way the vote event is either created completely or not at all. (In fact, you simulate a transaction.)
+
+Such situations are scraper implementation specific and cannot be described exhaustively here. Just keep it in mind when writing a scraper.
+
+## Transition to a new term of office
+
+Anticipate that a new term of office of the parliament may start between individual scraper executions resulting in a massive change of data on the source website. Scraper needn't to handle it fully automatically. It may exit and require manual intervention, nevertheless the data of previous term must not be damaged in any case by the running script.
+
+## Monitoring and logging
+
+To get an overview of currently running and past scraping jobs there is a special API resource /logs for each parliament. The scraper is responsible for creation of a new entry there when starting and setting the status to finished/failed on termination. Other processes may read that resource to monitor scraping asynchronously.
+
+Besides, the scraper should log its progress in detail to a file to allow for discovering eventual problems. Note that 
+those scraper logs are created in the filesystem of the server where the scraper lives that may be different from the server hosting the API.
+
+Thus, the suggested skeleton of a scraper is (in Python):
+
+    logname = 'path/filename.log'
+    logfile = open(logname, 'w')
+    log = vpapi.post('logs', {'status': 'running', 'file': logname, 'label': 'job-name', 'params': {...}})
+    try:
+        # ...update the data here, while logging to logfile...
+        status = 'finished'
+    except BaseException as e:
+        # ...log the raised exception to logfile...
+        status = 'interrupted' if isinstance(e, KeyboardInterrupt) else 'failed'
+    finally:
+        vpapi.patch('logs/%s' % log['id'], {'status': status})
+
+Allowed values for the status property are: running, finished, failed, interrupted. An optional label property may be set particularly when scraping process runs in several jobs each updating part of data. Automatically managed properties created_at and updated_at can be read to get start and end of a job.
+
+If the scraper will run on the Visegrad+ project server, use the following pattern for paths in the file property: `/var/log/scrapers/<country-code>/<parliament-code>/`
+
+## Keep API password out of the source code
+
+The password for write access to the API must not be written directly in scraper source code where it is publicly visible when hosted on Github. Put username and password into a file that is not versioned in the repository, eg. private.json, and let the script read it from there.
+
+## Naming conventions for multi-word classes
+
+Underscore is used to separate words of multi-word Popolo classes in database collection names and in property names as is specified by Popolo. Hyphen is used in URL instead as recommended by REST APIs best practices. Example for VoteEvent class:
+
+* REST resource: http://api.parldata.eu/sk/nrsr/vote-events
+* MongoDB collection: vote_events
+* properties in Vote class: vote_event_id, vote_event
+* property in Motion class: vote_events
+
+## Useful tools
+
+For conversion between document formats there is a [unoconv](http://dag.wiee.rs/home-made/unoconv/) tool (that employs LibreOffice command-line interface) installed on the project server. For example to convert a RTF document to HTML run:
+`$ unoconv -f html document.rtf`
+
+For list of all import and export formats refer to unoconv homepage.
+
+### 
+
+For Python
+
+* HTML parsing: lxml library, specifically its ElementTree methods using ElementPath language syntax
+* conversion of HTML entities to Unicode characters: in Python 3.3 there is an undocumented method `html.parser.HTMLParser.unescape(string), Python 3.4 adds  html.unescape(string)`
+* regular expressions: `module re`
+* conversion between document formats with capturing the output into a variable:
+
+     import subprocess
+     output = subprocess.check_output(['unoconv', '-f', 'html', '--stdout', 'document.rtf'])
+
+* time zones: the vpapi client module, example of converting local time to UTC expected by API:
+
+     import vpapi
+     vpapi.timezone('Europe/Bratislava')
+     utc_t = vpapi.local_to_utc('12:34:56')
+     utc_dt = vpapi.local_to_utc('2014-07-31T12:34:56')
+
+* time zones: or pytz module, example of converting local datetime to UTC expected by API:
+  ```import pytz
+     tz = pytz.timezone('Europe/Bratislava')
+     local_dt = '31.7.2014 12:34:56'
+     dt = datetime.strptime(local_dt, '%d.%m.%Y %H:%M:%S')
+     utc_dt = tz.localize(dt).strftime('%Y-%m-%dT%H:%M:%S')> 
+  ```
